@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>株式ポートフォリオ リバランス計算</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  .pie-wrap { position:relative; width:160px; height:160px; border-radius:50%; overflow:visible; }
+  .deviation-bar { transition: width 0.4s; }
+</style>
+</head>
+<body class="bg-slate-100 min-h-screen">
+<div class="max-w-3xl mx-auto p-4">
+  <h1 class="text-2xl font-bold text-center text-slate-800 mb-2">株式ポートフォリオ リバランス計算</h1>
+  <p class="text-center text-slate-500 text-sm mb-6">目標配分との乖離を確認し、最小取引での売買提案を生成</p>
+
+  <!-- 銘柄入力 -->
+  <div class="bg-white rounded-2xl shadow p-5 mb-5">
+    <div class="flex items-center justify-between mb-3">
+      <h2 class="text-base font-bold text-slate-700">保有銘柄</h2>
+      <button id="addRow" class="px-3 py-1 bg-blue-100 text-blue-700 rounded-lg text-sm font-medium hover:bg-blue-200 transition" aria-label="銘柄を追加">+ 追加</button>
+    </div>
+    <div class="overflow-x-auto">
+      <table class="w-full text-sm" aria-label="保有銘柄テーブル">
+        <thead>
+          <tr class="text-left text-slate-500 border-b border-slate-200">
+            <th class="pb-2 pr-2">銘柄名</th>
+            <th class="pb-2 pr-2">保有数</th>
+            <th class="pb-2 pr-2">現在価格（円）</th>
+            <th class="pb-2 pr-2">目標配分（%）</th>
+            <th class="pb-2"></th>
+          </tr>
+        </thead>
+        <tbody id="stockTable"></tbody>
+      </table>
+    </div>
+    <div class="mt-3 flex gap-3 flex-wrap">
+      <div class="text-sm text-slate-500">目標配分合計: <span id="targetSum" class="font-bold text-slate-700">0</span>%</div>
+      <div class="text-sm text-slate-500">総資産: <span id="totalAsset" class="font-bold text-slate-700">0</span>円</div>
+    </div>
+  </div>
+
+  <!-- 配分グラフ -->
+  <div class="bg-white rounded-2xl shadow p-5 mb-5">
+    <h2 class="text-base font-bold text-slate-700 mb-4">現在配分 vs 目標配分</h2>
+    <div class="flex flex-col sm:flex-row gap-8 justify-center items-center">
+      <div class="text-center">
+        <div class="text-sm text-slate-500 mb-2">現在配分</div>
+        <canvas id="currentPie" width="160" height="160" aria-label="現在配分円グラフ"></canvas>
+      </div>
+      <div class="text-center">
+        <div class="text-sm text-slate-500 mb-2">目標配分</div>
+        <canvas id="targetPie" width="160" height="160" aria-label="目標配分円グラフ"></canvas>
+      </div>
+      <div id="pieLegend" class="flex flex-col gap-2 text-sm"></div>
+    </div>
+  </div>
+
+  <!-- 乖離ゲージ -->
+  <div class="bg-white rounded-2xl shadow p-5 mb-5">
+    <h2 class="text-base font-bold text-slate-700 mb-3">乖離ゲージ</h2>
+    <div id="deviationList" class="space-y-3"></div>
+  </div>
+
+  <!-- 売買提案 -->
+  <div class="bg-white rounded-2xl shadow p-5 mb-5">
+    <h2 class="text-base font-bold text-slate-700 mb-3">売買提案（最小取引）</h2>
+    <div id="tradeList" class="space-y-2"></div>
+  </div>
+
+  <!-- 操作 -->
+  <div class="bg-white rounded-2xl shadow p-4 flex flex-wrap gap-3">
+    <button id="calcBtn" class="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium text-sm transition" aria-label="計算する">計算する</button>
+    <button id="saveBtn" class="px-5 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg font-medium text-sm transition" aria-label="保存">保存</button>
+    <button id="loadBtn" class="px-5 py-2 bg-slate-500 hover:bg-slate-600 text-white rounded-lg font-medium text-sm transition" aria-label="読み込み">読み込み</button>
+  </div>
+</div>
+
+<script>
+const COLORS = ['#3b82f6','#f59e0b','#10b981','#ef4444','#8b5cf6','#ec4899','#06b6d4','#84cc16'];
+
+let stocks = [
+  { name: '国内株式', qty: 100, price: 3000, target: 40 },
+  { name: '米国株式', qty: 50, price: 8000, target: 30 },
+  { name: '債券', qty: 200, price: 1500, target: 20 },
+  { name: 'REIT', qty: 30, price: 5000, target: 10 },
+];
+
+function escapeHtml(str) {
+  return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function renderTable() {
+  const tbody = document.getElementById('stockTable');
+  tbody.innerHTML = stocks.map((s, i) => `
+    <tr class="border-b border-slate-100 last:border-0">
+      <td class="py-2 pr-2">
+        <input type="text" value="${escapeHtml(s.name)}" onchange="stocks[${i}].name=this.value;recalc()"
+          class="w-28 border border-slate-200 rounded px-2 py-1 text-sm focus:outline-none focus:ring-1 focus:ring-blue-400" aria-label="銘柄名">
+      </td>
+      <td class="py-2 pr-2">
+        <input type="number" value="${s.qty}" min="0" onchange="stocks[${i}].qty=parseFloat(this.value)||0;recalc()"
+          class="w-20 border border-slate-200 rounded px-2 py-1 text-sm focus:outline-none focus:ring-1 focus:ring-blue-400" aria-label="保有数">
+      </td>
+      <td class="py-2 pr-2">
+        <input type="number" value="${s.price}" min="1" onchange="stocks[${i}].price=parseFloat(this.value)||0;recalc()"
+          class="w-28 border border-slate-200 rounded px-2 py-1 text-sm focus:outline-none focus:ring-1 focus:ring-blue-400" aria-label="現在価格">
+      </td>
+      <td class="py-2 pr-2">
+        <input type="number" value="${s.target}" min="0" max="100" onchange="stocks[${i}].target=parseFloat(this.value)||0;recalc()"
+          class="w-20 border border-slate-200 rounded px-2 py-1 text-sm focus:outline-none focus:ring-1 focus:ring-blue-400" aria-label="目標配分">
+      </td>
+      <td class="py-2">
+        <button onclick="removeRow(${i})" class="text-red-400 hover:text-red-600 text-sm" aria-label="削除">✕</button>
+      </td>
+    </tr>
+  `).join('');
+  recalc();
+}
+
+function removeRow(i) {
+  stocks.splice(i, 1);
+  renderTable();
+}
+
+document.getElementById('addRow').addEventListener('click', () => {
+  stocks.push({ name: '新銘柄', qty: 0, price: 1000, target: 0 });
+  renderTable();
+});
+
+function drawPie(canvasId, data) {
+  const canvas = document.getElementById(canvasId);
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+  const total = data.reduce((s, d) => s + d.value, 0);
+  if (total <= 0) return;
+  const cx = W/2, cy = H/2, r = Math.min(W, H)/2 - 4;
+  let angle = -Math.PI/2;
+  data.forEach((d, i) => {
+    const sweep = (d.value / total) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, r, angle, angle + sweep);
+    ctx.closePath();
+    ctx.fillStyle = COLORS[i % COLORS.length];
+    ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+    ctx.stroke();
+    angle += sweep;
+  });
+}
+
+function recalc() {
+  const total = stocks.reduce((s, st) => s + st.qty * st.price, 0);
+  document.getElementById('totalAsset').textContent = total.toLocaleString();
+  const targetSum = stocks.reduce((s, st) => s + st.target, 0);
+  document.getElementById('targetSum').textContent = targetSum.toFixed(1);
+
+  const currentAlloc = stocks.map(st => ({ name: st.name, value: st.qty * st.price }));
+  const targetAlloc = stocks.map(st => ({ name: st.name, value: st.target }));
+
+  drawPie('currentPie', currentAlloc);
+  drawPie('targetPie', targetAlloc);
+
+  // Legend
+  const legend = document.getElementById('pieLegend');
+  legend.innerHTML = stocks.map((st, i) => `
+    <div class="flex items-center gap-2">
+      <span style="background:${COLORS[i%COLORS.length]}" class="w-3 h-3 rounded-sm inline-block"></span>
+      <span>${escapeHtml(st.name)}</span>
+    </div>`).join('');
+
+  // Deviation
+  const devList = document.getElementById('deviationList');
+  devList.innerHTML = stocks.map((st, i) => {
+    const curPct = total > 0 ? (st.qty * st.price / total * 100) : 0;
+    const diff = curPct - st.target;
+    const absDiff = Math.abs(diff);
+    const color = absDiff < 2 ? 'bg-green-500' : absDiff < 5 ? 'bg-yellow-500' : 'bg-red-500';
+    const textColor = absDiff < 2 ? 'text-green-700' : absDiff < 5 ? 'text-yellow-700' : 'text-red-700';
+    return `<div>
+      <div class="flex justify-between text-sm mb-1">
+        <span class="font-medium text-slate-700">${escapeHtml(st.name)}</span>
+        <span class="${textColor} font-bold">${diff >= 0 ? '+' : ''}${diff.toFixed(1)}% (現在 ${curPct.toFixed(1)}% / 目標 ${st.target}%)</span>
+      </div>
+      <div class="h-3 bg-slate-200 rounded-full overflow-hidden">
+        <div class="deviation-bar h-full rounded-full ${color}" style="width:${Math.min(absDiff * 10, 100)}%"></div>
+      </div>
+    </div>`;
+  }).join('');
+
+  // Trade suggestions
+  const tradeList = document.getElementById('tradeList');
+  if (total <= 0) { tradeList.innerHTML = '<p class="text-slate-400 text-sm">データを入力してください</p>'; return; }
+  const targetSum2 = stocks.reduce((s, st) => s + st.target, 0);
+  const trades = stocks.map((st, i) => {
+    const curVal = st.qty * st.price;
+    const targetVal = targetSum2 > 0 ? total * (st.target / targetSum2) : 0;
+    const diff = targetVal - curVal;
+    const lots = st.price > 0 ? Math.round(diff / st.price) : 0;
+    return { name: st.name, lots, diff, color: COLORS[i % COLORS.length] };
+  }).filter(t => t.lots !== 0);
+
+  if (trades.length === 0) {
+    tradeList.innerHTML = '<p class="text-green-600 font-medium text-sm">リバランス不要（すでに目標配分に近い状態です）</p>';
+    return;
+  }
+
+  tradeList.innerHTML = trades.map(t => {
+    const isBuy = t.lots > 0;
+    const bg = isBuy ? 'bg-blue-50 border-blue-200' : 'bg-red-50 border-red-200';
+    const badge = isBuy ? 'bg-blue-500 text-white' : 'bg-red-500 text-white';
+    return `<div class="flex items-center justify-between border rounded-lg px-4 py-2 ${bg}">
+      <div class="flex items-center gap-3">
+        <span style="background:${t.color}" class="w-3 h-3 rounded-sm"></span>
+        <span class="font-medium text-slate-700 text-sm">${escapeHtml(t.name)}</span>
+      </div>
+      <div class="flex items-center gap-3">
+        <span class="text-xs text-slate-500">(${(t.diff/10000).toFixed(1)}万円)</span>
+        <span class="px-3 py-1 rounded-full text-xs font-bold ${badge}">${isBuy ? '買 +' : '売 '}${Math.abs(t.lots)}株</span>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+document.getElementById('calcBtn').addEventListener('click', recalc);
+
+document.getElementById('saveBtn').addEventListener('click', () => {
+  localStorage.setItem('portfolio_stocks', JSON.stringify(stocks));
+  alert('保存しました');
+});
+
+document.getElementById('loadBtn').addEventListener('click', () => {
+  const data = JSON.parse(localStorage.getItem('portfolio_stocks') || 'null');
+  if (!data) { alert('保存データがありません'); return; }
+  stocks = data;
+  renderTable();
+});
+
+renderTable();
+</script>
+</body>
+</html>
